@@ -9,7 +9,9 @@ import {
   ChevronUp,
   ChevronsUp,
   Users,
-  FolderPlus
+  FolderPlus,
+  ListX,
+  RefreshCw
 } from 'lucide-react';
 
 interface GroupShifterProps {
@@ -19,6 +21,8 @@ interface GroupShifterProps {
   onTransferToAvailable: (group: string) => void;
   onTransferAllToDestination: () => void;
   onTransferAllToAvailable: () => void;
+  onRefreshDestination: () => void;
+  onReloadAvailableGroups?: () => void;
   onOpenCustomGroupModal?: () => void;
 }
 
@@ -29,10 +33,13 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
   onTransferToAvailable,
   onTransferAllToDestination,
   onTransferAllToAvailable,
+  onRefreshDestination,
+  onReloadAvailableGroups,
   onOpenCustomGroupModal,
 }) => {
   const [selectedAvailable, setSelectedAvailable] = useState<string>('');
   const [selectedDestination, setSelectedDestination] = useState<string>('');
+  const [isReloading, setIsReloading] = useState<boolean>(false);
 
   const handleShiftOneRight = () => {
     if (selectedAvailable) {
@@ -52,6 +59,16 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
     }
   };
 
+  const handleReloadServerGroups = async () => {
+    if (!onReloadAvailableGroups) return;
+    setIsReloading(true);
+    try {
+      await onReloadAvailableGroups();
+    } finally {
+      setTimeout(() => setIsReloading(false), 500);
+    }
+  };
+
   return (
     <div className="card p-5! border border-gray-200 dark:border-zinc-800 bg-surface rounded-2xl shadow-card h-full flex flex-col justify-between min-w-83.5">
 
@@ -63,17 +80,31 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
           </span>
           Target Groups
         </h3>
-        {onOpenCustomGroupModal && (
-          <button
-            type="button"
-            onClick={onOpenCustomGroupModal}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-surface-2 hover:bg-surface text-[#1b1e42] dark:text-accent border border-gray-200 dark:border-zinc-800 transition shadow-2xs cursor-pointer"
-            title="Create or manage custom groups"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>+ Custom</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {onReloadAvailableGroups && (
+            <button
+              type="button"
+              onClick={handleReloadServerGroups}
+              disabled={isReloading}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-surface-2 hover:bg-surface text-ink-muted hover:text-ink border border-gray-200 dark:border-zinc-800 transition shadow-2xs cursor-pointer disabled:opacity-50"
+              title="Reload groups from database"
+            >
+              <RefreshCw className={`w-3 h-3 ${isReloading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Reload</span>
+            </button>
+          )}
+          {onOpenCustomGroupModal && (
+            <button
+              type="button"
+              onClick={onOpenCustomGroupModal}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-surface-2 hover:bg-surface text-[#1b1e42] dark:text-accent border border-gray-200 dark:border-zinc-800 transition shadow-2xs cursor-pointer"
+              title="Create or manage custom groups"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>+ Custom</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Lists & Shift Controls (1 column on mobile, 11-col grid on sm+) */}
@@ -81,9 +112,14 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
 
         {/* Available Group */}
         <div className="w-full sm:col-span-5 flex flex-col h-full">
-          <label className="text-[11px] font-bold uppercase tracking-wider text-ink-faint mb-1.5 select-none block">
-            Available Group
-          </label>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-faint select-none block">
+              Available Group
+            </label>
+            <span className="text-[10px] text-ink-muted font-mono">
+              ({availableGroups.length})
+            </span>
+          </div>
           <div className="h-32.5 sm:h-35 bg-surface-2 border border-gray-200 dark:border-zinc-800 rounded-xl p-1.5 pr-2.5 overflow-hidden">
             <div className="group-shifter-box h-full overflow-y-auto space-y-1 pr-1">
               {availableGroups.length === 0 ? (
@@ -166,9 +202,22 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
 
         {/* Destination Group */}
         <div className="w-full sm:col-span-5 flex flex-col h-full">
-          <label className="text-[11px] font-bold uppercase tracking-wider text-ink-faint mb-1.5 select-none block">
-            Destination Group
-          </label>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-faint select-none block">
+              Destination Group
+            </label>
+            {/* Dedicated Destination Group Clear All Button */}
+            <button
+              type="button"
+              onClick={onRefreshDestination}
+              disabled={destinationGroups.length === 0}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:text-rose-600 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Clear all destination groups"
+              aria-label="Clear all destination groups"
+            >
+              <ListX className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <div className="h-32.5 sm:h-35 bg-surface-2 border border-gray-200 dark:border-zinc-800 rounded-xl p-1.5 pr-2.5 overflow-hidden">
             <div className="group-shifter-box h-full overflow-y-auto space-y-1 pr-1">
               {destinationGroups.length === 0 ? (

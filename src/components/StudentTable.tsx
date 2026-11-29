@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { 
   Search, 
   Copy, 
@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { Student } from '../types';
 import { formatPhoneNumber } from '../utils/smsCalculator';
+import { Pagination } from './Pagination';
 
 interface StudentTableProps {
   students: Student[];
@@ -28,7 +29,25 @@ export const StudentTable: React.FC<StudentTableProps> = ({
   onQuickSendSingle,
 }) => {
   const selectAllRef = useRef<HTMLInputElement>(null);
-  const [copiedId, setCopiedId] = React.useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  // Reset to page 1 during render when search query or student count changes (React-recommended pattern)
+  const filterKey = `${searchQuery}-${students.length}`;
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
+  if (filterKey !== prevFilterKey) {
+    setPrevFilterKey(filterKey);
+    setCurrentPage(1);
+  }
+
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(students.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return students.slice(start, start + pageSize);
+  }, [students, safePage]);
 
   const isAllSelected = students.length > 0 && students.every((s) => selectedStudentIds.has(s.id));
   const isSomeSelected = students.some((s) => selectedStudentIds.has(s.id)) && !isAllSelected;
@@ -128,7 +147,7 @@ export const StudentTable: React.FC<StudentTableProps> = ({
                 </td>
               </tr>
             ) : (
-              students.map((student, idx) => {
+              paginatedStudents.map((student, idx) => {
                 const isSelected = selectedStudentIds.has(student.id);
                 return (
                   <tr
@@ -249,14 +268,13 @@ export const StudentTable: React.FC<StudentTableProps> = ({
       </div>
 
       {/* Pagination Footer */}
-      <div className="p-3.5 border-t border-gray-200 dark:border-zinc-800 bg-surface-2/30 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-        <div>
-          Showing <strong className="text-ink">{students.length}</strong> loaded student{students.length === 1 ? '' : 's'}
-        </div>
-        <div className="text-ink-faint">
-          Bona Fide School &bull; SMS Portal
-        </div>
-      </div>
+      <Pagination
+        currentPage={safePage}
+        totalItems={students.length}
+        pageSize={pageSize}
+        onPageChange={setCurrentPage}
+        itemName="students"
+      />
 
     </div>
   );

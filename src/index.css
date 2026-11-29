@@ -4,6 +4,7 @@
 
 @theme {
   --color-border: var(--border);
+  --color-border-default: var(--border);
   --color-surface-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-surface: var(--surface);
@@ -15,6 +16,8 @@
   --color-ink-faint: var(--ink-faint);
   --color-brand-navy: var(--navy);
   --color-accent: var(--accent);
+  --color-primary: var(--navy);
+  --color-primary-hover: var(--navy-soft);
 }
 
 @layer base {

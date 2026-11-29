@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import type {
   Student,
@@ -12,6 +12,7 @@ import type {
 import type { SmsBalanceInfo } from './types/api';
 import { calculateSmsMetrics } from './utils/smsCalculator';
 import { PAGE_ROUTES, getPageFromPath } from './routes';
+import { INITIAL_STUDENTS } from './data/mockData';
 
 // API Services
 import { academicService } from './services/academicService';
@@ -54,7 +55,7 @@ import { CustomGroupModal } from './components/CustomGroupModal';
 
 export function App() {
   const [classes, setClasses] = useState<ClassInfo[]>([]);
-  const [students] = useState<Student[]>([]);
+  const [students] = useState<Student[]>(() => INITIAL_STUDENTS);
   const [templates, setTemplates] = useState<SmsTemplate[]>([]);
   const [historyRecords, setHistoryRecords] = useState<SentBroadcastRecord[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
@@ -313,7 +314,9 @@ export function App() {
     });
   }, [customGroups, destinationGroups]);
 
-  // Load students based on destinationGroups from Backend
+  const syncRequestIdRef = useRef(0);
+
+  // Load students based on destinationGroups from Backend & local custom groups
   const syncStudentsFromDestinationGroups = useCallback(async (
     destGroups: string[]
   ) => {
@@ -323,19 +326,166 @@ export function App() {
       return;
     }
 
+    const currentReqId = ++syncRequestIdRef.current;
     setIsLoadingStudents(true);
     try {
-      const resolved = await groupService.resolveRecipients(destGroups);
-      setDisplayedStudents(resolved || []);
-      setSelectedStudentIds(new Set((resolved || []).map((s) => s.id)));
+      const customGroupMap = new Map(customGroups.map((cg) => [cg.name.toLowerCase(), cg]));
+      const serverGroupNames: string[] = [];
+      const customGroupsToResolve: CustomGroup[] = [];
+
+      for (const name of destGroups) {
+        const localCg = customGroupMap.get(name.toLowerCase());
+        if (localCg) {
+          customGroupsToResolve.push(localCg);
+        } else {
+          serverGroupNames.push(name);
+        }
+      }
+
+      let serverStudents: Student[] = [];
+      if (serverGroupNames.length > 0) {
+        try {
+          serverStudents = await groupService.resolveRecipients(serverGroupNames);
+        } catch (e) {
+          console.error('Failed to resolve server groups:', e);
+        }
+
+        // Fallback for server groups if server returned empty (e.g. mock environment)
+        if (serverStudents.length === 0 && students.length > 0) {
+          const lowerServerNames = new Set(serverGroupNames.map((n) => n.toLowerCase()));
+          serverStudents = students.filter((s) => {
+            const cName = s.className?.toLowerCase() || '';
+            const sName = s.section?.toLowerCase() || '';
+            const combined = `${cName} - ${sName}`.toLowerCase();
+            return lowerServerNames.has(cName) || lowerServerNames.has(sName) || lowerServerNames.has(combined);
+          });
+        }
+      }
+
+      // Helper to resolve custom group targets recursively
+      const resolveCustomGroup = async (
+        cg: CustomGroup,
+        visitedGroups = new Set<string>()
+      ): Promise<Student[]> => {
+        if (visitedGroups.has(cg.name.toLowerCase())) return [];
+        visitedGroups.add(cg.name.toLowerCase());
+
+        let result: Student[] = [];
+        for (const target of cg.targets) {
+          if (target.classId === 'group') {
+            const nestedCg = customGroupMap.get(target.className.toLowerCase());
+            if (nestedCg) {
+              const nested = await resolveCustomGroup(nestedCg, visitedGroups);
+              result = [...result, ...nested];
+            } else {
+              try {
+                const srv = await groupService.resolveRecipients([target.className]);
+                if (srv && srv.length > 0) {
+                  result = [...result, ...srv];
+                } else if (students.length > 0) {
+                  const targetNameLower = target.className.toLowerCase();
+                  const fallback = students.filter((s) => {
+                    const cName = s.className?.toLowerCase() || '';
+                    const sName = s.section?.toLowerCase() || '';
+                    return cName === targetNameLower || sName === targetNameLower || `${cName} - ${sName}`.toLowerCase() === targetNameLower;
+                  });
+                  result = [...result, ...fallback];
+                }
+              } catch (e) {
+                console.error('Failed to resolve nested group target:', target.className, e);
+              }
+            }
+          } else {
+            // Target is a class/section
+            try {
+              let res = await studentService.getStudentsByClassAndSection(
+                target.classId,
+                target.sectionId && target.sectionId !== 'all' ? target.sectionId : undefined
+              );
+
+              // If backend returned empty when section was specified, try querying class directly
+              if ((!res || res.length === 0) && target.sectionId && target.sectionId !== 'all') {
+                const classOnlyRes = await studentService.getStudentsByClassAndSection(target.classId);
+                if (classOnlyRes && classOnlyRes.length > 0) {
+                  // Filter by section name if available
+                  const filtered = classOnlyRes.filter(
+                    (s) => !target.sectionName || s.section?.toLowerCase() === target.sectionName.toLowerCase()
+                  );
+                  res = filtered.length > 0 ? filtered : classOnlyRes;
+                }
+              }
+
+              // Fallback to local students list if API returned 0 students
+              if ((!res || res.length === 0) && students.length > 0) {
+                res = students.filter((s) => {
+                  const matchesClass =
+                    s.className?.toLowerCase() === target.className?.toLowerCase() ||
+                    target.classId === s.id;
+                  if (!matchesClass) return false;
+                  if (target.sectionId && target.sectionId !== 'all' && target.sectionName) {
+                    return s.section?.toLowerCase() === target.sectionName.toLowerCase();
+                  }
+                  return true;
+                });
+              }
+
+              if (res && res.length > 0) {
+                result = [...result, ...res];
+              }
+            } catch (e) {
+              console.error('Failed to resolve target for custom group:', target, e);
+              // Fallback to local mock data on network error
+              if (students.length > 0) {
+                const fallback = students.filter((s) => {
+                  const matchesClass = s.className?.toLowerCase() === target.className?.toLowerCase();
+                  if (!matchesClass) return false;
+                  if (target.sectionId && target.sectionId !== 'all' && target.sectionName) {
+                    return s.section?.toLowerCase() === target.sectionName.toLowerCase();
+                  }
+                  return true;
+                });
+                result = [...result, ...fallback];
+              }
+            }
+          }
+        }
+        return result;
+      };
+
+      let customStudents: Student[] = [];
+      for (const cg of customGroupsToResolve) {
+        const resolvedForCg = await resolveCustomGroup(cg);
+        customStudents = [...customStudents, ...resolvedForCg];
+      }
+
+      if (currentReqId !== syncRequestIdRef.current) {
+        return;
+      }
+
+      const allResolved = [...serverStudents, ...customStudents];
+      const seen = new Set<string>();
+      const deduplicated: Student[] = [];
+
+      for (const s of allResolved) {
+        const key = s.id || s.headerId || s.mobile;
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          deduplicated.push(s);
+        }
+      }
+
+      setDisplayedStudents(deduplicated);
+      setSelectedStudentIds(new Set(deduplicated.map((s) => s.id)));
     } catch (err) {
-      console.error('Failed to resolve recipients from destination groups:', err);
-      setDisplayedStudents([]);
-      setSelectedStudentIds(new Set());
+      if (currentReqId === syncRequestIdRef.current) {
+        console.error('Failed to resolve recipients from destination groups:', err);
+      }
     } finally {
-      setIsLoadingStudents(false);
+      if (currentReqId === syncRequestIdRef.current) {
+        setIsLoadingStudents(false);
+      }
     }
-  }, []);
+  }, [customGroups, students]);
 
   const handleCreateCustomGroup = (newGroup: CustomGroup) => {
     const updated = [newGroup, ...customGroups];
@@ -494,6 +644,18 @@ export function App() {
     syncStudentsFromDestinationGroups([]);
   };
 
+  const handleRefreshDestination = () => {
+    setAvailableGroups((prev) => {
+      const set = new Set(prev);
+      destinationGroups.forEach((g) => set.add(g));
+      return Array.from(set);
+    });
+    setDestinationGroups([]);
+    setDisplayedStudents([]);
+    setSelectedStudentIds(new Set());
+    setAlertSentToCustom(null);
+  };
+
   const filteredStudents = useMemo(() => {
     if (!searchQuery.trim()) return displayedStudents;
     const q = searchQuery.toLowerCase();
@@ -547,11 +709,14 @@ export function App() {
     }
   };
 
+  const [alertSentToCustom, setAlertSentToCustom] = useState<string | null>(null);
+
   const handleReset = () => {
     setMessage('');
     setSelectedTemplateId('');
     setSelectedStudentIds(new Set());
     setDestinationGroups([]);
+    setAlertSentToCustom(null);
     fetchGroups();
     setDisplayedStudents([]);
   };
@@ -560,7 +725,25 @@ export function App() {
     return displayedStudents.filter((s) => selectedStudentIds.has(s.id));
   }, [displayedStudents, selectedStudentIds]);
 
+  const autoAlertSentTo = useMemo(() => {
+    if (destinationGroups.length > 0) {
+      return destinationGroups.join(', ');
+    }
+    const currentCls = classes.find((c) => c.id === selectedClassId);
+    const currentSec = currentCls?.sections.find((s) => s.id === selectedSectionId);
+    if (currentCls && currentSec) {
+      return `${currentCls.name} - ${currentSec.name}`;
+    }
+    if (currentCls) {
+      return currentCls.name;
+    }
+    return '';
+  }, [classes, selectedClassId, selectedSectionId, destinationGroups]);
+
+  const alertSentToText = alertSentToCustom !== null ? alertSentToCustom : autoAlertSentTo;
+
   const targetGroupSummary = useMemo(() => {
+    if (alertSentToText) return alertSentToText;
     if (destinationGroups.length > 0) {
       return destinationGroups.join(', ');
     }
@@ -570,7 +753,7 @@ export function App() {
       return currentSec ? `${currentCls.name} - ${currentSec.name}` : currentCls.name;
     }
     return 'All Classes';
-  }, [destinationGroups, classes, selectedClassId, selectedSectionId]);
+  }, [alertSentToText, destinationGroups, classes, selectedClassId, selectedSectionId]);
 
   const handleSendSuccess = (
     recipients: Student[],
@@ -672,6 +855,18 @@ export function App() {
               path="/delivery"
               element={
                 <>
+                  {/* Page Head Banner */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <div>
+                      <h1 className="text-2xl sm:text-3xl font-bold font-serif text-ink tracking-tight mb-0.5">
+                        SMS Message Delivery
+                      </h1>
+                      <p className="text-xs sm:text-sm text-ink-muted">
+                        Broadcast notifications, attendance updates, and alerts to classes, sections, and custom student groups.
+                      </p>
+                    </div>
+                  </div>
+
                   {/* 3. Class & Section Filter Section */}
                   <FilterSection
                     classes={classes}
@@ -680,7 +875,10 @@ export function App() {
                     onClassChange={handleClassChange}
                     onSectionChange={handleSectionChange}
                     onLoadStudents={handleLoadFromDropdown}
-                    alertSentToText={targetGroupSummary}
+                    alertSentToText={alertSentToText}
+                    onAlertSentToChange={setAlertSentToCustom}
+                    onResetAlertSentTo={() => setAlertSentToCustom(null)}
+                    isAlertSentToCustom={alertSentToCustom !== null}
                     totalLoadedStudents={displayedStudents.length}
                     isLoading={isLoadingStudents}
                   />
@@ -688,7 +886,7 @@ export function App() {
                   {/* 4. Group Shifter (Left) & Compact Message Composer (Right) */}
                   <div className="flex flex-col lg:flex-row gap-4 items-stretch">
                     {/* Left: Small Group Shifter */}
-                    <div className="lg:w-[374px] min-w-[374px] shrink-0 flex flex-col">
+                    <div className="lg:w-[450px] min-w-[450px] shrink-0 flex flex-col">
                       <GroupShifter
                         availableGroups={availableGroups}
                         destinationGroups={destinationGroups}
@@ -696,6 +894,8 @@ export function App() {
                         onTransferToAvailable={handleTransferToAvailable}
                         onTransferAllToDestination={handleTransferAllToDestination}
                         onTransferAllToAvailable={handleTransferAllToAvailable}
+                        onRefreshDestination={handleRefreshDestination}
+                        onReloadAvailableGroups={fetchGroups}
                         onOpenCustomGroupModal={() => setIsCustomGroupModalOpen(true)}
                       />
                     </div>
@@ -779,6 +979,7 @@ export function App() {
                   classes={classes}
                   students={students}
                   customGroups={customGroups}
+                  availableGroups={availableGroups}
                   onCreateCustomGroup={handleCreateCustomGroup}
                   onUpdateCustomGroup={handleUpdateCustomGroup}
                   onDeleteCustomGroup={handleDeleteCustomGroup}
@@ -940,6 +1141,7 @@ export function App() {
         classes={classes}
         students={students}
         customGroups={customGroups}
+        availableGroups={availableGroups}
         onCreateCustomGroup={handleCreateCustomGroup}
         onUpdateCustomGroup={handleUpdateCustomGroup}
         onDeleteCustomGroup={handleDeleteCustomGroup}

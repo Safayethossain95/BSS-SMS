@@ -4,6 +4,7 @@ import type {
   StudentBirthdayInfo,
 } from '../types/birthday';
 import type { Student } from '../types';
+import { INITIAL_STUDENTS } from '../data/mockData';
 import { smsService } from './smsService';
 import { playCelebrationChime } from '../utils/audio';
 import confetti from 'canvas-confetti';
@@ -78,8 +79,10 @@ class BirthdayService {
       console.error('Failed to read registered students:', e);
     }
 
-    // Return empty array if not saved; students are populated dynamically from API
-    return [];
+    // Seed from INITIAL_STUDENTS
+    const initial = [...INITIAL_STUDENTS];
+    this.saveStudents(initial);
+    return initial;
   }
 
   /**

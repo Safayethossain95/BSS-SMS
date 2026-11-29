@@ -17,6 +17,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import type { ClassInfo, CustomGroup, StatusLogRecord } from '../types';
+import { Pagination } from '../components/Pagination';
 
 interface StatusPageProps {
   classes: ClassInfo[];
@@ -243,6 +244,9 @@ export const StatusPage: React.FC<StatusPageProps> = ({
   // UI State
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  const pageSize = 10;
 
   // Available sections based on selected class
   const availableSections = useMemo(() => {
@@ -302,6 +306,22 @@ export const StatusPage: React.FC<StatusPageProps> = ({
       return true;
     });
   }, [alertQuery, selectedClassId, selectedSectionId, selectedGroupId, selectedStatus, classes, availableSections, customGroups]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  // Reset to first page during render when any filter criteria changes
+  const filterKey = `${alertQuery}-${selectedClassId}-${selectedSectionId}-${selectedGroupId}-${selectedStatus}`;
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
+  if (filterKey !== prevFilterKey) {
+    setPrevFilterKey(filterKey);
+    setCurrentPage(1);
+  }
+
+  const paginatedRecords = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredRecords.slice(start, start + pageSize);
+  }, [filteredRecords, safePage]);
 
   // KPI Calculations
   const totalMessagesCount = filteredRecords.reduce((acc, r) => acc + r.messageCount, 0);
@@ -743,7 +763,7 @@ export const StatusPage: React.FC<StatusPageProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRecords.map((record, idx) => (
+                paginatedRecords.map((record, idx) => (
                   <tr
                     key={record.id}
                     className={`border-b border-dashed border-gray-200 dark:border-zinc-800 transition-colors ${
@@ -851,6 +871,15 @@ export const StatusPage: React.FC<StatusPageProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Frontend Pagination Footer */}
+        <Pagination
+          currentPage={safePage}
+          totalItems={filteredRecords.length}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          itemName="logs"
+        />
       </div>
     </div>
   );

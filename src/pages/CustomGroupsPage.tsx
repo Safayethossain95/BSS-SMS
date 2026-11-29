@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   FolderPlus,
   Users,
@@ -19,6 +19,7 @@ interface CustomGroupsPageProps {
   classes: ClassInfo[];
   students: Student[];
   customGroups: CustomGroup[];
+  availableGroups?: string[];
   onCreateCustomGroup: (group: CustomGroup) => void;
   onUpdateCustomGroup: (group: CustomGroup) => void;
   onDeleteCustomGroup: (id: string) => void;
@@ -29,6 +30,7 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
   classes,
   students,
   customGroups,
+  availableGroups = [],
   onCreateCustomGroup,
   onUpdateCustomGroup,
   onDeleteCustomGroup,
@@ -40,8 +42,19 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
   const [selectedSectionId, setSelectedSectionId] = useState(classes[0]?.sections[0]?.id || '');
   const [stagedTargets, setStagedTargets] = useState<CustomGroupTarget[]>([]);
   const [errorMessage, setErrorMessage] = useState('');
+
+  // Target Source Mode: Class & Section OR Existing Group
+  const [targetSourceType, setTargetSourceType] = useState<'class_section' | 'existing_group'>('class_section');
+  const [selectedExistingGroup, setSelectedExistingGroup] = useState<string>('');
+
   const [quickAppendGroupId, setQuickAppendGroupId] = useState(customGroups[0]?.id || '');
   const [quickAppendSuccess, setQuickAppendSuccess] = useState(false);
+
+  // Available server/system groups (excluding custom groups)
+  const serverGroups = useMemo(() => {
+    const customNames = new Set(customGroups.map((g) => g.name.toLowerCase()));
+    return (availableGroups || []).filter((g) => !customNames.has(g.toLowerCase()));
+  }, [availableGroups, customGroups]);
 
   const currentClass = classes.find((c) => c.id === selectedClassId);
   const sections = currentClass?.sections || [];
@@ -60,7 +73,7 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
     return students.filter((s) => {
       const clsMatch = s.className.toLowerCase() === target.className.toLowerCase();
       if (!clsMatch) return false;
-      if (target.sectionName === 'All Sections') return true;
+      if (target.sectionName === 'All Sections' || target.sectionName === 'Entire Group') return true;
       return s.section.toLowerCase() === target.sectionName.toLowerCase();
     }).length;
   };
@@ -71,13 +84,114 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
       students.forEach((s) => {
         const clsMatch = s.className.toLowerCase() === t.className.toLowerCase();
         if (clsMatch) {
-          if (t.sectionName === 'All Sections' || s.section.toLowerCase() === t.sectionName.toLowerCase()) {
+          if (
+            t.sectionName === 'All Sections' ||
+            t.sectionName === 'Entire Group' ||
+            s.section.toLowerCase() === t.sectionName.toLowerCase()
+          ) {
             matchedStudentIds.add(s.id);
           }
         }
       });
     });
     return matchedStudentIds.size;
+  };
+
+  const handleStartCreateNew = () => {
+    setEditingGroupId(null);
+    setGroupName('');
+    setStagedTargets([]);
+    setErrorMessage('');
+    setSelectedExistingGroup('');
+  };
+
+  const handleAddExistingGroupToStage = () => {
+    if (!selectedExistingGroup) {
+      setErrorMessage('Please select an existing group first.');
+      return;
+    }
+
+    // Check if custom group (cg:id)
+    if (selectedExistingGroup.startsWith('cg:')) {
+      const cgId = selectedExistingGroup.replace('cg:', '');
+      const grp = customGroups.find((g) => g.id === cgId);
+      if (!grp) return;
+
+      if (grp.targets.length === 0) {
+        const newTarget: CustomGroupTarget = {
+          classId: 'group',
+          className: grp.name,
+          sectionId: 'all',
+          sectionName: 'Entire Group',
+        };
+        if (stagedTargets.some((t) => t.className.toLowerCase() === grp.name.toLowerCase())) {
+          setErrorMessage(`"${grp.name}" is already included.`);
+          return;
+        }
+        setStagedTargets((prev) => [...prev, newTarget]);
+        setErrorMessage('');
+        return;
+      }
+
+      let addedCount = 0;
+      setStagedTargets((prev) => {
+        const next = [...prev];
+        grp.targets.forEach((t) => {
+          const exists = next.some(
+            (ex) =>
+              ex.className.toLowerCase() === t.className.toLowerCase() &&
+              ex.sectionName.toLowerCase() === t.sectionName.toLowerCase()
+          );
+          if (!exists) {
+            next.push(t);
+            addedCount++;
+          }
+        });
+        return next;
+      });
+
+      if (addedCount === 0) {
+        setErrorMessage(`All targets from "${grp.name}" are already included in this group.`);
+      } else {
+        setErrorMessage('');
+      }
+      return;
+    }
+
+    // System group (sys:name)
+    const grpName = selectedExistingGroup.replace('sys:', '');
+    const matchedClass = classes.find((c) => c.name.toLowerCase() === grpName.toLowerCase());
+
+    let newTarget: CustomGroupTarget;
+    if (matchedClass) {
+      newTarget = {
+        classId: matchedClass.id,
+        className: matchedClass.name,
+        sectionId: 'all',
+        sectionName: 'All Sections',
+      };
+    } else {
+      newTarget = {
+        classId: 'group',
+        className: grpName,
+        sectionId: 'all',
+        sectionName: 'Entire Group',
+      };
+    }
+
+    const alreadyExists = stagedTargets.some(
+      (t) =>
+        t.className.toLowerCase() === newTarget.className.toLowerCase() &&
+        t.sectionName.toLowerCase() === newTarget.sectionName.toLowerCase()
+    );
+
+    if (alreadyExists) {
+      setErrorMessage(`"${newTarget.className} (${newTarget.sectionName})" is already included in this group.`);
+      return;
+    }
+
+    setStagedTargets((prev) => [...prev, newTarget]);
+    setErrorMessage('');
   };
 
   const handleAddTarget = () => {
@@ -241,6 +355,74 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
         {/* Left Column: Form Card */}
         <div className="lg:col-span-5 space-y-4">
           <div className="card p-5! border border-gray-200 dark:border-zinc-800 bg-surface rounded-2xl shadow-card space-y-4">
+            
+            {/* Mode Switcher: Form New Group vs Update Existing Group */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-gray-200 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-ink-faint select-none">
+                  Action:
+                </span>
+                <div className="inline-flex p-0.5 rounded-full bg-surface-2 border border-gray-200 dark:border-zinc-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={handleStartCreateNew}
+                    className={`px-3 py-1 rounded-full font-semibold transition cursor-pointer ${
+                      !editingGroupId
+                        ? 'bg-[#1b1e42] dark:bg-accent text-white shadow-2xs'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    + Form New Group
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customGroups.length > 0) {
+                        handleStartEdit(customGroups[0]);
+                      } else {
+                        setErrorMessage('No existing custom groups found to update. Form a new group first.');
+                      }
+                    }}
+                    disabled={customGroups.length === 0}
+                    className={`px-3 py-1 rounded-full font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      editingGroupId
+                        ? 'bg-[#1b1e42] dark:bg-accent text-white shadow-2xs'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    Update Existing Group
+                  </button>
+                </div>
+              </div>
+
+              {/* Existing Group Dropdown when in Update mode */}
+              {editingGroupId && (
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="page-select-group-to-update" className="text-[11px] text-ink-muted font-medium whitespace-nowrap">
+                    Select:
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="page-select-group-to-update"
+                      value={editingGroupId}
+                      onChange={(e) => {
+                        const grp = customGroups.find((g) => g.id === e.target.value);
+                        if (grp) handleStartEdit(grp);
+                      }}
+                      className="bg-surface border border-gray-200 dark:border-zinc-800 rounded-xl pl-3 pr-7 py-1 text-xs text-ink font-semibold outline-none appearance-none cursor-pointer shadow-2xs"
+                    >
+                      {customGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name} ({g.targets.length} targets)
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-3 h-3 absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="card-head mb-1!">
               <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
                 <span className="icon-chip bg-surface-2 text-[#1b1e42] dark:text-accent">
@@ -280,57 +462,137 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
                 />
               </div>
 
-              {/* Target Picker */}
+              {/* Target Picker: Class & Section OR Existing Group */}
               <div className="p-3.5 bg-surface-2/60 rounded-xl border border-gray-200 dark:border-zinc-800 space-y-3">
-                <span className="text-xs font-semibold text-ink block">
-                  Add Class &amp; Section Target
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-ink-faint mb-1 block">Class</label>
-                    <div className="relative">
-                      <select
-                        value={selectedClassId}
-                        onChange={(e) => handleClassChange(e.target.value)}
-                        className="w-full bg-surface border border-gray-200 dark:border-zinc-800 text-ink rounded-xl pl-3 pr-7 py-2 text-xs font-medium outline-none appearance-none cursor-pointer"
-                      >
-                        {classes.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold uppercase text-ink-faint mb-1 block">Section</label>
-                    <div className="relative">
-                      <select
-                        value={selectedSectionId}
-                        onChange={(e) => setSelectedSectionId(e.target.value)}
-                        className="w-full bg-surface border border-gray-200 dark:border-zinc-800 text-ink rounded-xl pl-3 pr-7 py-2 text-xs font-medium outline-none appearance-none cursor-pointer"
-                      >
-                        <option value="">All Sections</option>
-                        {sections.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
-                    </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink block">
+                    Add Targets to Group:
+                  </span>
+
+                  {/* Dropdown / Segmented Toggle: Class & Section OR Existing Group */}
+                  <div className="inline-flex p-0.5 rounded-full bg-surface border border-gray-200 dark:border-zinc-800 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setTargetSourceType('class_section')}
+                      className={`px-3 py-1 rounded-full font-semibold transition cursor-pointer ${
+                        targetSourceType === 'class_section'
+                          ? 'bg-surface-2 text-ink shadow-2xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      Class &amp; Section
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTargetSourceType('existing_group')}
+                      className={`px-3 py-1 rounded-full font-semibold transition cursor-pointer ${
+                        targetSourceType === 'existing_group'
+                          ? 'bg-surface-2 text-ink shadow-2xs'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      Existing Group
+                    </button>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleAddTarget}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-surface hover:bg-surface-2 text-ink font-semibold text-xs rounded-xl border border-gray-200 dark:border-zinc-800 transition cursor-pointer shadow-2xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Target to Staged List</span>
-                </button>
+                {/* Mode A: Class & Section */}
+                {targetSourceType === 'class_section' ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-ink-faint mb-1 block">Class</label>
+                        <div className="relative">
+                          <select
+                            value={selectedClassId}
+                            onChange={(e) => handleClassChange(e.target.value)}
+                            className="w-full bg-surface border border-gray-200 dark:border-zinc-800 text-ink rounded-xl pl-3 pr-7 py-2 text-xs font-medium outline-none appearance-none cursor-pointer"
+                          >
+                            {classes.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold uppercase text-ink-faint mb-1 block">Section</label>
+                        <div className="relative">
+                          <select
+                            value={selectedSectionId}
+                            onChange={(e) => setSelectedSectionId(e.target.value)}
+                            className="w-full bg-surface border border-gray-200 dark:border-zinc-800 text-ink rounded-xl pl-3 pr-7 py-2 text-xs font-medium outline-none appearance-none cursor-pointer"
+                          >
+                            <option value="">All Sections</option>
+                            {sections.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddTarget}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-surface hover:bg-surface-2 text-ink font-semibold text-xs rounded-xl border border-gray-200 dark:border-zinc-800 transition cursor-pointer shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Target to Staged List</span>
+                    </button>
+                  </>
+                ) : (
+                  /* Mode B: Existing Group Dropdown */
+                  <div className="space-y-2">
+                    <label className="text-[10px] font-bold uppercase text-ink-faint mb-1 block">
+                      Select Existing Group
+                    </label>
+                    <div className="relative">
+                      <select
+                        value={selectedExistingGroup}
+                        onChange={(e) => setSelectedExistingGroup(e.target.value)}
+                        className="w-full bg-surface border border-gray-200 dark:border-zinc-800 text-ink rounded-xl pl-3 pr-7 py-2 text-xs font-medium outline-none appearance-none cursor-pointer"
+                      >
+                        <option value="">-- Select Existing Group to Add --</option>
+                        {customGroups.length > 0 && (
+                          <optgroup label="Custom Groups">
+                            {customGroups
+                              .filter((g) => g.id !== editingGroupId)
+                              .map((g) => (
+                                <option key={g.id} value={`cg:${g.id}`}>
+                                  {g.name} ({g.targets.length} targets)
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                        {serverGroups.length > 0 && (
+                          <optgroup label="System / Available Groups">
+                            {serverGroups.map((sg) => (
+                              <option key={sg} value={`sys:${sg}`}>
+                                {sg}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddExistingGroupToStage}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#1b1e42] hover:bg-[#20224A]/90 dark:bg-accent dark:hover:bg-accent-hover text-white font-semibold text-xs rounded-xl transition cursor-pointer shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Group Targets to Staged List</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Staged Targets List */}
@@ -348,7 +610,7 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
 
                 {stagedTargets.length === 0 ? (
                   <div className="p-4 bg-surface-2/40 border border-dashed border-gray-200 dark:border-zinc-800 rounded-xl text-center text-xs text-ink-muted italic">
-                    No targets staged yet. Select a class and click "Add Target".
+                    No targets staged yet. Select Class &amp; Section or an Existing Group above and click &quot;Add Target&quot;.
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -362,7 +624,9 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
                           <div className="flex items-center gap-2 truncate">
                             <span className="font-semibold text-ink">{target.className}</span>
                             <span className="text-ink-faint">&bull;</span>
-                            <span className="text-ink-muted">{target.sectionName}</span>
+                            <span className="text-ink-muted">
+                              {target.sectionName === 'Entire Group' ? 'Entire Group' : target.sectionName}
+                            </span>
                             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-2 text-ink-faint font-mono">
                               ~{count}
                             </span>

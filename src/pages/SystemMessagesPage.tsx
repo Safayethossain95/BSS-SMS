@@ -18,6 +18,7 @@ import type { AppPage } from '../types';
 import type { SystemMessage, ToastType } from '../types/toast';
 import { systemMessageService } from '../services/systemMessageService';
 import { toast } from '../services/toastService';
+import { Pagination } from '../components/Pagination';
 
 interface SystemMessagesPageProps {
   onNavigate: (page: AppPage) => void;
@@ -86,6 +87,25 @@ export const SystemMessagesPage: React.FC<SystemMessagesPageProps> = ({ onNaviga
       return true;
     });
   }, [messages, selectedCategory, selectedType, searchQuery]);
+
+  // Frontend Pagination State
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(filteredMessages.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+
+  // Reset to first page during render when any search/category/type filter changes
+  const filterKey = `${searchQuery}-${selectedCategory}-${selectedType}-${messages.length}`;
+  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
+  if (filterKey !== prevFilterKey) {
+    setPrevFilterKey(filterKey);
+    setCurrentPage(1);
+  }
+
+  const paginatedMessages = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredMessages.slice(start, start + pageSize);
+  }, [filteredMessages, safePage]);
 
   // Open Edit Modal
   const handleOpenEdit = (msg: SystemMessage) => {
@@ -301,7 +321,7 @@ export const SystemMessagesPage: React.FC<SystemMessagesPageProps> = ({ onNaviga
                   </td>
                 </tr>
               ) : (
-                filteredMessages.map((msg) => (
+                paginatedMessages.map((msg) => (
                   <tr key={msg.key} className="hover:bg-surface-2/50 transition-colors">
                     {/* Key */}
                     <td className="py-3 px-4 font-mono font-bold text-ink">
@@ -357,6 +377,15 @@ export const SystemMessagesPage: React.FC<SystemMessagesPageProps> = ({ onNaviga
             </tbody>
           </table>
         </div>
+
+        {/* Frontend Pagination Footer */}
+        <Pagination
+          currentPage={safePage}
+          totalItems={filteredMessages.length}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          itemName="message templates"
+        />
       </div>
 
       {/* Edit Message Modal */}
