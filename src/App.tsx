@@ -76,7 +76,7 @@ export function App() {
   const [selectedSectionId, setSelectedSectionId] = useState<string>('');
 
   // Group Shifter (Available <-> Destination)
-  const [availableGroups, setAvailableGroups] = useState<string[]>([]);
+  const [serverGroups, setServerGroups] = useState<string[]>([]);
   const [destinationGroups, setDestinationGroups] = useState<string[]>([]);
 
   // Table & Selection States
@@ -196,6 +196,33 @@ export function App() {
     }
   }, [customGroups]);
 
+  // Compute available groups: Custom groups ALWAYS pinned at the top (newest first), followed by server groups.
+  const availableGroups = useMemo(() => {
+    const destSet = new Set(destinationGroups.map((d) => d.toLowerCase()));
+    const seen = new Set<string>();
+    const result: string[] = [];
+
+    // 1. Custom groups always first, in order of creation (newest first)
+    for (const cg of customGroups) {
+      const lower = cg.name.toLowerCase();
+      if (!destSet.has(lower) && !seen.has(lower)) {
+        seen.add(lower);
+        result.push(cg.name);
+      }
+    }
+
+    // 2. Server groups follow
+    for (const sg of serverGroups) {
+      const lower = sg.toLowerCase();
+      if (!destSet.has(lower) && !seen.has(lower)) {
+        seen.add(lower);
+        result.push(sg);
+      }
+    }
+
+    return result;
+  }, [customGroups, serverGroups, destinationGroups]);
+
   // Initial Data Fetching from ASP.NET Core 10 Web API
   const fetchClasses = useCallback(async () => {
     try {
@@ -215,7 +242,7 @@ export function App() {
   const fetchGroups = useCallback(async () => {
     try {
       const data = await groupService.getAvailableGroups();
-      setAvailableGroups(data || []);
+      setServerGroups(data || []);
     } catch (err) {
       console.error('Failed to load recipient groups:', err);
     }
@@ -300,19 +327,6 @@ export function App() {
     }, 60000);
     return () => clearInterval(interval);
   }, [updateBirthdaysCount]);
-
-  // Sync custom groups into available groups list
-  useEffect(() => {
-    const customNames = customGroups.map((cg) => cg.name);
-    queueMicrotask(() => {
-      setAvailableGroups((prev) => {
-        const activeInDest = new Set(destinationGroups);
-        const existingInAvail = new Set(prev);
-        const toAdd = customNames.filter((name) => !activeInDest.has(name) && !existingInAvail.has(name));
-        return toAdd.length > 0 ? [...toAdd, ...prev] : prev;
-      });
-    });
-  }, [customGroups, destinationGroups]);
 
   const syncRequestIdRef = useRef(0);
 
@@ -490,12 +504,6 @@ export function App() {
   const handleCreateCustomGroup = (newGroup: CustomGroup) => {
     const updated = [newGroup, ...customGroups];
     setCustomGroups(updated);
-    setAvailableGroups((prev) => {
-      if (!prev.includes(newGroup.name) && !destinationGroups.includes(newGroup.name)) {
-        return [newGroup.name, ...prev];
-      }
-      return prev;
-    });
   };
 
   const handleUpdateCustomGroup = (updatedGroup: CustomGroup) => {
@@ -504,9 +512,6 @@ export function App() {
     setCustomGroups(updatedList);
 
     if (oldGroup && oldGroup.name !== updatedGroup.name) {
-      setAvailableGroups((prev) =>
-        prev.map((name) => (name === oldGroup.name ? updatedGroup.name : name))
-      );
       setDestinationGroups((prev) =>
         prev.map((name) => (name === oldGroup.name ? updatedGroup.name : name))
       );
@@ -530,7 +535,6 @@ export function App() {
     const updatedList = customGroups.filter((g) => g.id !== id);
     setCustomGroups(updatedList);
 
-    setAvailableGroups((prev) => prev.filter((name) => name !== groupToDelete.name));
     const nextDest = destinationGroups.filter((name) => name !== groupToDelete.name);
     setDestinationGroups(nextDest);
 
@@ -580,7 +584,6 @@ export function App() {
 
     if (groupToAppend && !destinationGroups.includes(groupToAppend)) {
       setDestinationGroups((prev) => [...prev, groupToAppend]);
-      setAvailableGroups((prev) => prev.filter((g) => g !== groupToAppend));
     }
 
     setIsLoadingStudents(true);
@@ -615,41 +618,33 @@ export function App() {
   };
 
   const handleTransferToDestination = (group: string) => {
+    if (destinationGroups.includes(group)) return;
     const nextDest = [...destinationGroups, group];
-    const nextAvail = availableGroups.filter((g) => g !== group);
     setDestinationGroups(nextDest);
-    setAvailableGroups(nextAvail);
     syncStudentsFromDestinationGroups(nextDest);
   };
 
   const handleTransferToAvailable = (group: string) => {
     const nextDest = destinationGroups.filter((g) => g !== group);
-    const nextAvail = [...availableGroups, group];
     setDestinationGroups(nextDest);
-    setAvailableGroups(nextAvail);
     syncStudentsFromDestinationGroups(nextDest);
   };
 
   const handleTransferAllToDestination = () => {
-    const nextDest = [...destinationGroups, ...availableGroups];
+    if (availableGroups.length === 0) return;
+    const existing = new Set(destinationGroups);
+    const toAdd = availableGroups.filter((g) => !existing.has(g));
+    const nextDest = [...destinationGroups, ...toAdd];
     setDestinationGroups(nextDest);
-    setAvailableGroups([]);
     syncStudentsFromDestinationGroups(nextDest);
   };
 
   const handleTransferAllToAvailable = () => {
-    const nextAvail = [...availableGroups, ...destinationGroups];
-    setAvailableGroups(nextAvail);
     setDestinationGroups([]);
     syncStudentsFromDestinationGroups([]);
   };
 
   const handleRefreshDestination = () => {
-    setAvailableGroups((prev) => {
-      const set = new Set(prev);
-      destinationGroups.forEach((g) => set.add(g));
-      return Array.from(set);
-    });
     setDestinationGroups([]);
     setDisplayedStudents([]);
     setSelectedStudentIds(new Set());

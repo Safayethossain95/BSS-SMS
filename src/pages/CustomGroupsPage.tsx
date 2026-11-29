@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FolderPlus,
   Users,
@@ -14,6 +14,14 @@ import {
   AlertCircle
 } from 'lucide-react';
 import type { ClassInfo, Student, CustomGroup, CustomGroupTarget, AppPage } from '../types';
+import {
+  resolveGroupCounts,
+  resolveTargetCount,
+  getCachedOrEstimatedGroupCount,
+  getCachedOrEstimatedTargetCount,
+  formatRecipientCounts,
+  type RecipientCountBreakdown
+} from '../utils/recipientCountResolver';
 
 interface CustomGroupsPageProps {
   classes: ClassInfo[];
@@ -69,32 +77,72 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
     }
   };
 
-  const calculateTargetStudentCount = (target: CustomGroupTarget) => {
-    return students.filter((s) => {
-      const clsMatch = s.className.toLowerCase() === target.className.toLowerCase();
-      if (!clsMatch) return false;
-      if (target.sectionName === 'All Sections' || target.sectionName === 'Entire Group') return true;
-      return s.section.toLowerCase() === target.sectionName.toLowerCase();
-    }).length;
+  const [resolvedGroupCounts, setResolvedGroupCounts] = useState<Record<string, RecipientCountBreakdown>>({});
+  const [resolvedTargetCounts, setResolvedTargetCounts] = useState<Record<string, RecipientCountBreakdown>>({});
+
+  useEffect(() => {
+    let isCancelled = false;
+
+    const resolveAll = async () => {
+      const gUpdates: Record<string, RecipientCountBreakdown> = {};
+      const tUpdates: Record<string, RecipientCountBreakdown> = {};
+
+      for (const group of customGroups) {
+        const counts = await resolveGroupCounts(group.targets, students);
+        if (isCancelled) return;
+        gUpdates[group.id] = counts;
+
+        for (const target of group.targets) {
+          const tCount = await resolveTargetCount(target, students);
+          if (isCancelled) return;
+          const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+          tUpdates[key] = tCount;
+        }
+      }
+
+      for (const target of stagedTargets) {
+        const tCount = await resolveTargetCount(target, students);
+        if (isCancelled) return;
+        const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+        tUpdates[key] = tCount;
+      }
+
+      if (!isCancelled) {
+        setResolvedGroupCounts((prev) => ({ ...prev, ...gUpdates }));
+        setResolvedTargetCounts((prev) => ({ ...prev, ...tUpdates }));
+      }
+    };
+
+    resolveAll();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [customGroups, stagedTargets, students]);
+
+  const getGroupCounts = (group: CustomGroup): RecipientCountBreakdown => {
+    return resolvedGroupCounts[group.id] || getCachedOrEstimatedGroupCount(group.targets, students);
   };
 
-  const calculateGroupStudentCount = (targets: CustomGroupTarget[]) => {
-    const matchedStudentIds = new Set<string>();
-    targets.forEach((t) => {
-      students.forEach((s) => {
-        const clsMatch = s.className.toLowerCase() === t.className.toLowerCase();
-        if (clsMatch) {
-          if (
-            t.sectionName === 'All Sections' ||
-            t.sectionName === 'Entire Group' ||
-            s.section.toLowerCase() === t.sectionName.toLowerCase()
-          ) {
-            matchedStudentIds.add(s.id);
-          }
-        }
-      });
-    });
-    return matchedStudentIds.size;
+  const getStagedGroupCounts = (): RecipientCountBreakdown => {
+    let studentsCount = 0;
+    let teachersCount = 0;
+    for (const target of stagedTargets) {
+      const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+      const count = resolvedTargetCounts[key] || getCachedOrEstimatedTargetCount(target, students);
+      studentsCount += count.students;
+      teachersCount += count.teachers;
+    }
+    return {
+      students: studentsCount,
+      teachers: teachersCount,
+      total: studentsCount + teachersCount,
+    };
+  };
+
+  const getTargetCounts = (target: CustomGroupTarget): RecipientCountBreakdown => {
+    const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+    return resolvedTargetCounts[key] || getCachedOrEstimatedTargetCount(target, students);
   };
 
   const handleStartCreateNew = () => {
@@ -602,8 +650,8 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
                     Staged Targets ({stagedTargets.length})
                   </label>
                   {stagedTargets.length > 0 && (
-                    <span className="text-[11px] text-ink-muted">
-                      Total ~{calculateGroupStudentCount(stagedTargets)} students
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      Total: {formatRecipientCounts(getStagedGroupCounts())}
                     </span>
                   )}
                 </div>
@@ -615,7 +663,7 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
                 ) : (
                   <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                     {stagedTargets.map((target, idx) => {
-                      const count = calculateTargetStudentCount(target);
+                      const countBreakdown = getTargetCounts(target);
                       return (
                         <div
                           key={`${target.classId}-${target.sectionId}-${idx}`}
@@ -627,8 +675,8 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
                             <span className="text-ink-muted">
                               {target.sectionName === 'Entire Group' ? 'Entire Group' : target.sectionName}
                             </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-2 text-ink-faint font-mono">
-                              ~{count}
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface-2 text-ink-muted font-medium">
+                              {formatRecipientCounts(countBreakdown)}
                             </span>
                           </div>
                           <button
@@ -725,7 +773,7 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
             ) : (
               <div className="space-y-3">
                 {filteredGroups.map((group) => {
-                  const studentCount = calculateGroupStudentCount(group.targets);
+                  const groupCounts = getGroupCounts(group);
                   const isEditing = editingGroupId === group.id;
 
                   return (
@@ -786,9 +834,9 @@ export const CustomGroupsPage: React.FC<CustomGroupsPageProps> = ({
 
                       {/* Footer Info & Shift CTA */}
                       <div className="pt-2.5 border-t border-gray-200 dark:border-zinc-800 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold text-xs">
-                          <Users className="w-3.5 h-3.5" />
-                          <span>~{studentCount} Students in group</span>
+                        <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold text-xs flex-wrap">
+                          <Users className="w-3.5 h-3.5 shrink-0" />
+                          <span>{formatRecipientCounts(groupCounts, 'in group')}</span>
                         </div>
                         <button
                           type="button"

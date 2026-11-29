@@ -13,6 +13,14 @@ import {
   Sparkles
 } from 'lucide-react';
 import type { ClassInfo, Student, CustomGroup, CustomGroupTarget } from '../types';
+import {
+  resolveGroupCounts,
+  resolveTargetCount,
+  getCachedOrEstimatedGroupCount,
+  getCachedOrEstimatedTargetCount,
+  formatRecipientCounts,
+  type RecipientCountBreakdown
+} from '../utils/recipientCountResolver';
 
 interface CustomGroupModalProps {
   isOpen: boolean;
@@ -97,8 +105,6 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
-
   const currentClass = classes.find((c) => c.id === selectedClassId);
   const sections = currentClass?.sections || [];
 
@@ -112,32 +118,73 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
     }
   };
 
-  const calculateTargetStudentCount = (target: CustomGroupTarget) => {
-    return students.filter((s) => {
-      const clsMatch = s.className.toLowerCase() === target.className.toLowerCase();
-      if (!clsMatch) return false;
-      if (target.sectionName === 'All Sections' || target.sectionName === 'Entire Group') return true;
-      return s.section.toLowerCase() === target.sectionName.toLowerCase();
-    }).length;
+  const [resolvedGroupCounts, setResolvedGroupCounts] = useState<Record<string, RecipientCountBreakdown>>({});
+  const [resolvedTargetCounts, setResolvedTargetCounts] = useState<Record<string, RecipientCountBreakdown>>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let isCancelled = false;
+
+    const resolveAll = async () => {
+      const gUpdates: Record<string, RecipientCountBreakdown> = {};
+      const tUpdates: Record<string, RecipientCountBreakdown> = {};
+
+      for (const group of customGroups) {
+        const counts = await resolveGroupCounts(group.targets, students);
+        if (isCancelled) return;
+        gUpdates[group.id] = counts;
+
+        for (const target of group.targets) {
+          const tCount = await resolveTargetCount(target, students);
+          if (isCancelled) return;
+          const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+          tUpdates[key] = tCount;
+        }
+      }
+
+      for (const target of stagedTargets) {
+        const tCount = await resolveTargetCount(target, students);
+        if (isCancelled) return;
+        const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+        tUpdates[key] = tCount;
+      }
+
+      if (!isCancelled) {
+        setResolvedGroupCounts((prev) => ({ ...prev, ...gUpdates }));
+        setResolvedTargetCounts((prev) => ({ ...prev, ...tUpdates }));
+      }
+    };
+
+    resolveAll();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isOpen, customGroups, stagedTargets, students]);
+
+  const getGroupCounts = (group: CustomGroup): RecipientCountBreakdown => {
+    return resolvedGroupCounts[group.id] || getCachedOrEstimatedGroupCount(group.targets, students);
   };
 
-  const calculateGroupStudentCount = (targets: CustomGroupTarget[]) => {
-    const matchedStudentIds = new Set<string>();
-    targets.forEach((t) => {
-      students.forEach((s) => {
-        const clsMatch = s.className.toLowerCase() === t.className.toLowerCase();
-        if (clsMatch) {
-          if (
-            t.sectionName === 'All Sections' ||
-            t.sectionName === 'Entire Group' ||
-            s.section.toLowerCase() === t.sectionName.toLowerCase()
-          ) {
-            matchedStudentIds.add(s.id);
-          }
-        }
-      });
-    });
-    return matchedStudentIds.size;
+  const getStagedGroupCounts = (): RecipientCountBreakdown => {
+    let studentsCount = 0;
+    let teachersCount = 0;
+    for (const target of stagedTargets) {
+      const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+      const count = resolvedTargetCounts[key] || getCachedOrEstimatedTargetCount(target, students);
+      studentsCount += count.students;
+      teachersCount += count.teachers;
+    }
+    return {
+      students: studentsCount,
+      teachers: teachersCount,
+      total: studentsCount + teachersCount,
+    };
+  };
+
+  const getTargetCounts = (target: CustomGroupTarget): RecipientCountBreakdown => {
+    const key = `${target.classId}_${target.sectionId || 'all'}_${target.className}`;
+    return resolvedTargetCounts[key] || getCachedOrEstimatedTargetCount(target, students);
   };
 
   const handleStartCreateNew = () => {
@@ -376,6 +423,8 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
     setErrorMessage('');
     setTimeout(() => setQuickAppendSuccess(false), 2000);
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs" onClick={onClose}>
@@ -712,7 +761,7 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
               {/* Staged Badges */}
               <div className="mt-3 pt-2.5 border-t border-gray-200 dark:border-zinc-800">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-ink-faint block mb-1.5">
-                  Included Targets ({stagedTargets.length} sections &bull; {calculateGroupStudentCount(stagedTargets)} students):
+                  Included Targets ({stagedTargets.length} sections &bull; {formatRecipientCounts(getStagedGroupCounts())}):
                 </span>
 
                 {stagedTargets.length === 0 ? (
@@ -722,7 +771,7 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {stagedTargets.map((target, idx) => {
-                      const count = calculateTargetStudentCount(target);
+                      const countBreakdown = getTargetCounts(target);
                       return (
                         <span
                           key={`${target.classId}-${target.sectionId}-${idx}`}
@@ -733,8 +782,8 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
                           <span className="text-ink-muted">
                             {target.sectionName === 'Entire Group' ? 'Entire Group' : target.sectionName}
                           </span>
-                          <span className="text-[10px] bg-surface text-ink px-1.5 py-0.2 rounded-full border border-gray-200 dark:border-zinc-800 font-mono">
-                            {count} std
+                          <span className="text-[10px] bg-surface text-ink px-2 py-0.5 rounded-full border border-gray-200 dark:border-zinc-800 font-medium">
+                            {formatRecipientCounts(countBreakdown)}
                           </span>
                           <button
                             type="button"
@@ -789,7 +838,7 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {customGroups.map((group) => {
-                  const studentCount = calculateGroupStudentCount(group.targets);
+                  const groupCounts = getGroupCounts(group);
                   const isCurrentEditing = editingGroupId === group.id;
 
                   return (
@@ -852,9 +901,9 @@ export const CustomGroupModal: React.FC<CustomGroupModalProps> = ({
 
                       {/* Footer */}
                       <div className="pt-2 border-t border-gray-200 dark:border-zinc-800 flex items-center justify-between text-xs text-ink-muted">
-                        <span className="flex items-center gap-1 text-[11px]">
-                          <Users className="w-3 h-3 text-ink-faint" />
-                          <strong className="text-ink">{studentCount}</strong> students matching
+                        <span className="flex items-center gap-1.5 text-[11px] flex-wrap font-medium">
+                          <Users className="w-3 h-3 text-emerald-500 shrink-0" />
+                          <span className="text-ink">{formatRecipientCounts(groupCounts)}</span>
                         </span>
                         <span className="text-[10px] text-emerald-600 font-semibold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
                           In Available

@@ -135,10 +135,11 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
                       onTransferToDestination(group);
                       setSelectedAvailable('');
                     }}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition select-none truncate ${selectedAvailable === group
-                      ? 'bg-[#1b1e42] dark:bg-accent text-white font-semibold shadow-xs'
-                      : 'text-ink hover:bg-surface'
-                      }`}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition select-none truncate ${
+                      selectedAvailable === group
+                        ? 'bg-[#1b1e42] dark:bg-accent text-white font-semibold shadow-xs'
+                        : 'text-ink hover:bg-surface'
+                    }`}
                     title={`${group} (Double-click to shift)`}
                   >
                     {group}
@@ -233,10 +234,11 @@ export const GroupShifter: React.FC<GroupShifterProps> = ({
                       onTransferToAvailable(group);
                       setSelectedDestination('');
                     }}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition select-none truncate ${selectedDestination === group
-                      ? 'bg-[#1b1e42] dark:bg-accent text-white font-semibold shadow-xs'
-                      : 'text-ink hover:bg-surface'
-                      }`}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition select-none truncate ${
+                      selectedDestination === group
+                        ? 'bg-[#1b1e42] dark:bg-accent text-white font-semibold shadow-xs'
+                        : 'text-ink hover:bg-surface'
+                    }`}
                     title={`${group} (Double-click to remove)`}
                   >
                     &bull; {group}
